@@ -2,6 +2,32 @@
 
 会话健康监控：把「这个会话快撑不住了，该准备交接单 / 该换新会话」变成侧栏里一眼可见的信号。
 
+## 在新电脑上安装
+
+源码仓库：<https://github.com/kelebao/dsh-session-health>
+
+只需要一个仓库、一条安装命令，不需要额外装别的插件。仓库里已经带着交接单模板、图标、双语显示名、说明文档和实机截图，clone 下来的整个文件夹就是完整插件，可以直接拷贝或压缩带走。
+
+第一步，把仓库下载到本机任意一个固定目录（目录名和位置随意，但不要放在临时目录里，因为安装后 profile 会长期引用这个路径）：
+
+```bash
+git clone https://github.com/kelebao/dsh-session-health.git
+```
+
+第二步，在 DSH 里执行安装（把路径换成刚才 clone 出来的实际绝对路径）：
+
+```
+plugin_manager action=install_bundle target=<clone 出来的 dsh-session-health 目录绝对路径>
+```
+
+Windows 例子：`target=D:\tools\dsh-session-health`。返回 `enabled: true / changed: true / application: applied` 就是装好了。插件会以 `link:` 方式登记到当前 profile，源码目录保持原样，改代码后通过重载生效。
+
+第三步，确认生效：侧栏导航出现「会话健康」，面板能列出会话；也可以直接访问 `http://127.0.0.1:<DSH 端口>/plugin/session-health/snapshot`，返回一段 JSON 即表示 Host 半正常。
+
+**软件大更新后插件不见了怎么办**：桌面端更新会重跑整个 profile 的依赖安装，有时会把这条 `link:` 依赖从 `package.json` 的 `dependencies` 和 `dsh.profile.bundles` 两处抹掉，界面上插件就消失了，但源码目录不会丢。把上面第二步的安装命令再跑一次即可恢复，不需要重新 clone。
+
+不需要 DSH 时想卸载：从 profile 的 `package.json` 里同时删掉 `dependencies` 中的 `dsh-session-health` 与 `dsh.profile.bundles` 中的 `dsh-session-health` 两项即可。
+
 ## 它做什么
 
 Host 半每次被请求时，遍历所有已存储的 Session，取四组指标：
