@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Health",
+    "description": "Measures every stored Session — log size, recorded events, and context pressure — then marks the sidebar rows that need a handoff in amber and the ones that should start a new Session in red, with a panel listing the details."
+  }
+}
