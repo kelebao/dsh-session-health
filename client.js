@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
     const HANDOFF_TEMPLATE_FILE = '项目交接单模板.md'
     const DIAG = `${ROUTE}/diag`
     const DELETE_ROUTE = `${ROUTE}/delete`
-    const BUILD = '1.3.0'
+    const BUILD = '1.6.0'
 
     /**
      * The desktop shell exposes no renderer console, so the dispatch path
@@ -147,6 +147,21 @@ window.__ModuleLoader__.load({
         dispatchSent: 'Draft ready',
         dispatchFailed: 'Open the Session manually',
         archivedHidden: '{count} archived Sessions are hidden',
+        showArchived: 'Show archived',
+        hideArchived: 'Hide archived',
+        archivedTag: 'Archived',
+        archivedChip: 'Archived',
+        blankTag: 'Empty',
+        blankChip: 'Empty',
+        blankHint: 'A draft Session that never received a message; there is nothing to open',
+        showBlank: 'Show empty',
+        hideBlank: 'Hide empty',
+        openBlankHint: 'An empty draft has no content; opening it starts a new blank Session',
+        untitled: 'Untitled',
+        untitledHint: 'This Session has no title to show (usually an empty Session that never received a message). The suffix is the last 8 characters of its ID so you can match it against the sidebar.',
+        open: 'Open',
+        openHint: 'Open this Session',
+        openArchivedHint: 'Un-archive this Session in the sidebar before opening it',
         remove: 'Delete',
         removeHint: 'Delete this Session’s log, rewind snapshots and projection cache',
         removeConfirm: 'Delete permanently?',
@@ -195,6 +210,21 @@ window.__ModuleLoader__.load({
         dispatchSent: '草稿已就绪',
         dispatchFailed: '请手动打开会话',
         archivedHidden: '已隐藏 {count} 个已归档会话',
+        showArchived: '显示已归档',
+        hideArchived: '隐藏已归档',
+        archivedTag: '已归档',
+        archivedChip: '已归档',
+        blankTag: '空会话',
+        blankChip: '空会话',
+        blankHint: '从未发过消息的空会话，没有内容可进入',
+        showBlank: '显示空会话',
+        hideBlank: '隐藏空会话',
+        openBlankHint: '空会话没有内容，进入会新建空白会话',
+        untitled: '未命名',
+        untitledHint: '此会话没有可显示的标题（通常是从未发过消息的空会话）；括号内是会话 ID 的后 8 位，便于和侧栏对照。',
+        open: '进入',
+        openHint: '打开这个会话',
+        openArchivedHint: '已归档会话需先在侧栏取消归档才能进入',
         remove: '删除',
         removeHint: '删除该会话的日志、rewind 快照与投影缓存',
         removeConfirm: '确认永久删除？',
@@ -253,7 +283,11 @@ window.__ModuleLoader__.load({
 .dsh-sh-dispatch{border:none;background:transparent;color:var(--dsw-alias-state-error-primary);font-size:12px;font-family:inherit;cursor:pointer;padding:0 2px;text-decoration:underline;text-underline-offset:3px}
 .dsh-sh-dispatch:hover{opacity:.8}
 .dsh-sh-build{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-secondary);opacity:.7;font-family:var(--ds-font-family-code,monospace)}
-.dsh-sh-remove{margin-left:auto;flex:none;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);border-radius:6px;padding:1px 9px;font-size:11px;font-family:inherit;line-height:1.6;cursor:pointer;transition:color .15s ease,border-color .15s ease,background .15s ease}
+.dsh-sh-open{margin-left:auto;flex:none;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);border-radius:6px;padding:1px 10px;font-size:11px;font-family:inherit;line-height:1.6;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.dsh-sh-open:hover{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.dsh-sh-open:disabled{opacity:.5;cursor:default}
+.dsh-sh-open + .dsh-sh-remove{margin-left:6px}
+.dsh-sh-remove{flex:none;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);border-radius:6px;padding:1px 9px;font-size:11px;font-family:inherit;line-height:1.6;cursor:pointer;transition:color .15s ease,border-color .15s ease,background .15s ease}
 .dsh-sh-remove:hover{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
 .dsh-sh-remove:disabled{opacity:.5;cursor:default}
 .dsh-sh-confirm{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border:1px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent)}
@@ -270,6 +304,13 @@ window.__ModuleLoader__.load({
 .dsh-sh-empty{margin-top:18px;color:var(--dsw-alias-label-secondary);font-size:13px}
 .dsh-sh-badge{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none}
 .dsh-sh-badge-dot{width:7px;height:7px;border-radius:999px;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 20%,transparent)}
+.dsh-sh-id{font-family:var(--ds-font-family-code,monospace);font-size:11px;font-weight:400;color:var(--dsw-alias-label-secondary);opacity:.8}
+.dsh-sh-archived{flex:none;font-size:11px;border-radius:999px;padding:1px 8px;border:1px dashed var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.dsh-sh-card[data-archived="true"]{opacity:.78}
+.dsh-sh-card[data-archived="true"]::before{background:var(--dsw-alias-border-l3);opacity:.7}
+.dsh-sh-card[data-archived="true"] .dsh-sh-dot{background:var(--dsw-alias-border-l3)}
+.dsh-sh-chip[data-archived="true"]{border-style:dashed}
+.dsh-sh-chip[data-blank="true"]{border-style:dotted;opacity:.85}
 `
 
     function formatBytes(value) {
@@ -304,6 +345,18 @@ window.__ModuleLoader__.load({
       const date = new Date(ms)
       const pad = (n) => String(n).padStart(2, '0')
       return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    }
+
+    /** Last 8 characters of a Session id, the shortest stable way to tell two untitled rows apart. */
+    function shortId(id) {
+      const text = String(id ?? '')
+      return text.length > 8 ? text.slice(-8) : text
+    }
+
+    /** Name a row without inventing one: a title, else the localized untitled label plus its id suffix. */
+    function displayNameOf(row, t) {
+      if (row.title) return row.title
+      return `${t('untitled')} ${shortId(row.id)}`
     }
 
     function cssAttributeValue(value) {
@@ -550,14 +603,18 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function SessionCard({ row, t, onDispatch }) {
+    function SessionCard({ row, t, onDispatch, onOpen }) {
       const [sentAt, setSentAt] = useState(0)
       const [failedAt, setFailedAt] = useState(0)
       const [confirming, setConfirming] = useState(false)
       const [busy, setBusy] = useState(false)
       const [outcome, setOutcome] = useState(null)
       const reasons = Array.isArray(row.reasons) ? row.reasons : []
-      const dispatchable = row.level === 'warn' || row.level === 'danger'
+      // An archived Session cannot be opened, so offering a handoff that would
+      // bounce the user is worse than offering nothing.
+      const dispatchable =
+        (row.level === 'warn' || row.level === 'danger') && row.archived !== true && row.blank !== true
+      const unenterable = row.archived === true || row.blank === true
       const ratio = typeof row.pressureRatio === 'number' ? Math.max(0, Math.min(1, row.pressureRatio)) : null
       const snapshotLabel = typeof row.snapshotCount === 'number' ? formatSnapshotCount(row) : '0'
 
@@ -643,20 +700,49 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'dsh-sh-card', 'data-level': row.level },
+        {
+          className: 'dsh-sh-card',
+          'data-level': row.level,
+          'data-archived': String(row.archived === true),
+        },
         h(
           'div',
           { className: 'dsh-sh-card-head' },
           h('span', { className: 'dsh-sh-dot' }),
-          h('span', { className: 'dsh-sh-name', title: row.title || row.id }, row.title || row.id),
+          h(
+            'span',
+            { className: 'dsh-sh-name', title: displayNameOf(row, t) },
+            row.title || t('untitled'),
+            row.title ? null : h('span', { className: 'dsh-sh-id', title: row.id }, ` ${shortId(row.id)}`),
+          ),
+          row.archived === true ? h('span', { className: 'dsh-sh-archived' }, t('archivedTag')) : null,
+          row.blank === true && row.archived !== true
+            ? h('span', { className: 'dsh-sh-archived', title: t('blankHint') }, t('blankTag'))
+            : null,
           h('span', { className: 'dsh-sh-verdict' }, t(row.level === 'danger' ? 'danger' : row.level === 'warn' ? 'warn' : 'ok')),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-sh-open',
+              title: row.archived === true ? t('openArchivedHint') : row.blank === true ? t('openBlankHint') : t('openHint'),
+              'aria-label': `${t('open')}：${displayNameOf(row, t)}`,
+              disabled: unenterable,
+              onClick: () => {
+                if (unenterable) return
+                const opened = typeof onOpen === 'function' ? onOpen(row) : openSession(String(row.id))
+                diag('panel-open', { sessionId: String(row.id), opened: opened === true })
+              },
+            },
+            t('open'),
+          ),
           h(
             'button',
             {
               type: 'button',
               className: 'dsh-sh-remove',
               title: t('removeHint'),
-              'aria-label': `${t('remove')}：${row.title || row.id}`,
+              'aria-label': `${t('remove')}：${displayNameOf(row, t)}`,
               disabled: busy || confirming,
               onClick: () => {
                 setOutcome(null)
@@ -684,7 +770,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'dsh-sh-dispatch',
                   title: t('dispatchHint'),
-                  'aria-label': `${t('dispatch')}：${row.title || row.id}`,
+                  'aria-label': `${t('dispatch')}：${displayNameOf(row, t)}`,
                   onClick: () => {
                     const opened = onDispatch(row)
                     diag('panel-click', {
@@ -719,10 +805,15 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function HealthPanel({ store, t, onDispatch }) {
+    function HealthPanel({ store, t, onDispatch, onOpen }) {
       const state = useSnapshot(store)
+      const [showArchived, setShowArchived] = useState(false)
+      const [showBlank, setShowBlank] = useState(false)
       const data = state.data
-      const sessions = data && Array.isArray(data.sessions) ? data.sessions : []
+      const allSessions = data && Array.isArray(data.sessions) ? data.sessions : []
+      const sessions = allSessions.filter(
+        (row) => (showArchived || row.archived !== true) && (showBlank || row.blank !== true),
+      )
       const counts = (data && data.counts) || { total: sessions.length, danger: 0, warn: 0, ok: 0 }
       const thresholds = (data && data.thresholds) || null
 
@@ -752,6 +843,22 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-sh-chip', 'data-level': 'warn' }, `${t('warn')} `, h('b', null, String(counts.warn ?? 0))),
           h('span', { className: 'dsh-sh-chip' }, `${t('ok')} `, h('b', null, String(counts.ok ?? 0))),
           h('span', { className: 'dsh-sh-chip' }, `${t('total')} `, h('b', null, String(counts.total ?? sessions.length))),
+          typeof counts.archivedTotal === 'number' && counts.archivedTotal > 0
+            ? h(
+                'span',
+                { className: 'dsh-sh-chip', 'data-archived': 'true' },
+                `${t('archivedChip')} `,
+                h('b', null, String(counts.archivedTotal)),
+              )
+            : null,
+          typeof counts.blankTotal === 'number' && counts.blankTotal > 0
+            ? h(
+                'span',
+                { className: 'dsh-sh-chip', 'data-blank': 'true' },
+                `${t('blankChip')} `,
+                h('b', null, String(counts.blankTotal)),
+              )
+            : null,
           typeof counts.archivedHidden === 'number' && counts.archivedHidden > 0
             ? h(
                 'span',
@@ -769,6 +876,31 @@ window.__ModuleLoader__.load({
             state.refreshing ? t('refreshing') : t('refresh'),
           ),
           h('span', { className: 'dsh-sh-meta' }, t('autoRefresh')),
+          data && counts.archivedTotal > 0
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-sh-btn',
+                  'aria-pressed': String(showArchived),
+                  onClick: () => setShowArchived((value) => !value),
+                },
+                showArchived ? t('hideArchived') : t('showArchived'),
+              )
+            : null,
+          data && counts.blankTotal > 0
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-sh-btn',
+                  'data-control': 'blank',
+                  'aria-pressed': String(showBlank),
+                  onClick: () => setShowBlank((value) => !value),
+                },
+                showBlank ? t('hideBlank') : t('showBlank'),
+              )
+            : null,
           data ? h('span', { className: 'dsh-sh-meta' }, `${t('updatedAt')} ${formatTime(data.generatedAt)}`) : null,
         ),
         thresholds
@@ -806,7 +938,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dsh-sh-list' },
-          ordered.map((row) => h(SessionCard, { key: String(row.id), row, t, onDispatch })),
+          ordered.map((row) => h(SessionCard, { key: String(row.id), row, t, onDispatch, onOpen })),
         ),
       )
     }
@@ -999,6 +1131,7 @@ window.__ModuleLoader__.load({
               h(HealthPanel, {
                 store,
                 t,
+                onOpen: (row) => openSession(String(row.id)),
                 onDispatch: (row) => {
                   if (typeof handoffPath() !== 'string') {
                     diag('panel-dispatch-no-template', { sessionId: String(row.id) })

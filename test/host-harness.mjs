@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile, access } from 'node:fs/promises'
+import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -92,7 +93,9 @@ const header = (id, extra = {}) => ({
 
 async function snapshotOf(options, config) {
   const { ctx, routes } = makeCtx(options)
-  apply(ctx, config)
+  // Never let a test read this machine's real Session logs through the title
+  // fallback; a case that exercises the log passes its own sessionsRoot.
+  apply(ctx, { sessionsRoot: join(tmpdir(), 'session-health-no-sessions'), ...(config ?? {}) })
   assert.equal(routes.length, 4, 'snapshot, handoff template, delete and diagnostics routes are registered')
   const diagRoute = routes.find((candidate) => candidate.kind === 'exact' && candidate.path.endsWith('/diag'))
   assert.ok(diagRoute !== undefined, 'diagnostics route is registered')
@@ -164,6 +167,52 @@ test('reads a cold title from the projection cache', async () => {
   })
   assert.equal(body.sessions[0].title, '冷会话标题')
   assert.equal(body.sessions[0].live, false)
+})
+
+test('a title the projection cache cannot provide is recovered from the log', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sh-titles-'))
+  try {
+    const id = 'session-logtitle'
+    const dir = join(root, '--D-work--', id)
+    await mkdir(dir, { recursive: true })
+    const events = [
+      { type: 'session', version: 4, id, createdAt: 1, cwd: 'D:/work', isSeeded: false },
+      { type: 'session/title', seq: 17, data: { title: '日志里的标题', messageSeqs: [9], source: { kind: 'fallback' } } },
+    ]
+    const frames = events.map((event) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(event) + '\n')))
+    const file = join(dir, 'session.v4.jsonl.zstd')
+    await writeFile(file, Buffer.concat(frames))
+    const { body } = await snapshotOf(
+      { snapshots: [{ header: header(id), sizeBytes: 1024, location: { path: file } }] },
+      { sessionsRoot: root },
+    )
+    assert.equal(body.sessions[0].title, '日志里的标题', 'the logged title fills the empty cell')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a log without a title event falls back to its first human message', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sh-titles-'))
+  try {
+    const id = 'session-firstline'
+    const dir = join(root, '--D-work--', id)
+    await mkdir(dir, { recursive: true })
+    const events = [
+      { type: 'session', version: 4, id, createdAt: 1, cwd: 'D:/work', isSeeded: false },
+      { type: 'user/message', seq: 9, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我看一下这个报错' }] } },
+    ]
+    const frames = events.map((event) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(event) + '\n')))
+    const file = join(dir, 'session.v4.jsonl.zstd')
+    await writeFile(file, Buffer.concat(frames))
+    const { body } = await snapshotOf(
+      { snapshots: [{ header: header(id), sizeBytes: 1024, location: { path: file } }] },
+      { sessionsRoot: root },
+    )
+    assert.equal(body.sessions[0].title, '帮我看一下这个报错')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('falls back to a predecessor title when the record has none', async () => {
@@ -357,7 +406,7 @@ test('HEAD returns the headers without a body', async () => {
   assert.equal(await response.text(), '')
 })
 
-test('archived Sessions are hidden from the snapshot and counted', async () => {
+test('archived Sessions stay in the snapshot, flagged, but out of the headline counts', async () => {
   const { body } = await snapshotOf({
     snapshots: [
       { header: header('s-live'), sizeBytes: 50 * 1024 * 1024 },
@@ -365,17 +414,105 @@ test('archived Sessions are hidden from the snapshot and counted', async () => {
     ],
     archived: ['s-archived'],
   })
-  assert.deepEqual(
-    body.sessions.map((row) => row.id),
-    ['s-live'],
-    'the archived Session never reaches the panel',
-  )
-  assert.equal(body.counts.total, 1)
-  assert.equal(body.counts.danger, 1, 'the hidden row no longer grades')
-  assert.equal(body.counts.archivedHidden, 1)
+  const byId = new Map(body.sessions.map((row) => [row.id, row]))
+  assert.equal(byId.get('s-live').archived, false, 'an active row is explicitly not archived')
+  assert.equal(byId.get('s-archived').archived, true, 'an archived row carries the flag')
+  assert.equal(body.counts.total, 1, 'the default listing count covers active rows only')
+  assert.equal(body.counts.danger, 1, 'the archived 90 MB row does not inflate the danger count')
+  assert.equal(body.counts.archivedTotal, 1)
+  assert.equal(body.counts.archivedHidden, 1, 'the legacy hidden counter still reports the same set')
 })
 
-test('an unreadable archive set hides nothing', async () => {
+test('services that register after apply are still used', async () => {
+  const { ctx, routes } = makeCtx({
+    snapshots: [{ header: header('s-late'), sizeBytes: 1024 }],
+    cached: { 's-late': { title: '晚到的标题' } },
+    archived: ['s-archived-late'],
+  })
+  const original = ctx.get
+  let applied = false
+  ctx.get = (key) => {
+    // The bundle applies before these two services exist; later builds must
+    // still see them instead of caching the startup miss forever.
+    if (!applied && (key === 'sessionProjectionCache' || key === 'workspaceRegistry')) return undefined
+    return original(key)
+  }
+  apply(ctx, { sessionsRoot: join(tmpdir(), 'session-health-no-sessions') })
+  applied = true
+  const route = routes.find((candidate) => candidate.kind === 'exact' && candidate.path.endsWith('/snapshot'))
+  const body = await (await route.resource(new Request('http://x/plugin/session-health/snapshot'))).json()
+  assert.equal(body.sessions[0].title, '晚到的标题', 'the late projection cache supplies the title')
+})
+
+test('an empty draft is flagged from the cache and kept out of the headline counts', async () => {
+  const { body } = await snapshotOf({
+    snapshots: [
+      { header: header('s-draft'), sizeBytes: 400 },
+      { header: header('s-named'), sizeBytes: 1024 },
+    ],
+    cached: { 's-draft': { sessionListMetadata: { blank: true, lastPromptAt: null } } },
+  })
+  const byId = new Map(body.sessions.map((row) => [row.id, row]))
+  assert.equal(byId.get('s-draft').blank, true, 'the cache blank flag marks the draft')
+  assert.equal(byId.get('s-named').blank, false, 'a stored Session without a cache hit is not a draft')
+  assert.equal(body.counts.total, 1, 'the draft is excluded from the default count')
+  assert.equal(body.counts.blankTotal, 1)
+})
+
+test('a log with no human message marks its Session as an empty draft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sh-blank-'))
+  try {
+    const id = 'session-draft-log'
+    const dir = join(root, '--D-work--', id)
+    await mkdir(dir, { recursive: true })
+    const events = [{ type: 'session', version: 4, id, createdAt: 1, cwd: 'D:/work', isSeeded: false }]
+    const frames = events.map((event) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(event) + '\n')))
+    const file = join(dir, 'session.v4.jsonl.zstd')
+    await writeFile(file, Buffer.concat(frames))
+    const { body } = await snapshotOf(
+      { snapshots: [{ header: header(id), sizeBytes: 1024, location: { path: file } }] },
+      { sessionsRoot: root },
+    )
+    assert.equal(body.sessions[0].blank, true, 'no human message means an empty draft')
+    assert.equal(body.counts.blankTotal, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('archived rows sort after every active row', async () => {
+  const { body } = await snapshotOf({
+    snapshots: [
+      { header: header('s-archived-danger'), sizeBytes: 90 * 1024 * 1024 },
+      { header: header('s-active-ok'), sizeBytes: 1024 },
+    ],
+    archived: ['s-archived-danger'],
+  })
+  assert.deepEqual(
+    body.sessions.map((row) => row.id),
+    ['s-active-ok', 's-archived-danger'],
+    'the archived danger row is appended instead of leading',
+  )
+})
+
+test('empty drafts sort between active rows and archived rows', async () => {
+  const { body } = await snapshotOf({
+    snapshots: [
+      { header: header('s-archived'), sizeBytes: 90 * 1024 * 1024 },
+      { header: header('s-draft'), sizeBytes: 400 },
+      { header: header('s-active'), sizeBytes: 1024 },
+    ],
+    archived: ['s-archived'],
+    cached: { 's-draft': { sessionListMetadata: { blank: true } } },
+  })
+  assert.deepEqual(
+    body.sessions.map((row) => row.id),
+    ['s-active', 's-draft', 's-archived'],
+    'a draft never outranks a real Session, and an archived row stays last',
+  )
+})
+
+test('an unreadable archive set flags nothing', async () => {
   const { ctx, routes } = makeCtx({ snapshots: [{ header: header('s-1'), sizeBytes: 1024 }] })
   const get = ctx.get
   ctx.get = (key) => {
@@ -391,7 +528,9 @@ test('an unreadable archive set hides nothing', async () => {
   apply(ctx)
   const body = await (await routes[0].resource(new Request('http://x/plugin/session-health/snapshot'))).json()
   assert.equal(body.sessions.length, 1, 'a throwing getter must not empty the panel')
+  assert.equal(body.sessions[0].archived, false, 'nothing is labelled archived when the set is unreadable')
   assert.equal(body.counts.archivedHidden, 0)
+  assert.equal(body.counts.archivedTotal, 0)
 })
 
 test('a listing failure surfaces as a 500 instead of throwing', async () => {

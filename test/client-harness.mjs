@@ -127,9 +127,30 @@ const SNAPSHOT = {
     warnPressure: 0.65,
     dangerPressure: 0.85,
   },
-  counts: { total: 3, danger: 1, warn: 1, ok: 1, archivedHidden: 2 },
+  counts: { total: 3, danger: 1, warn: 1, ok: 1, archivedHidden: 1, archivedTotal: 1, blankTotal: 1 },
   handoff: { available: true, source: 'D:\\AI一次性对话\\dsh-session-health\\assets\\项目交接单模板.md', bundled: true, route: '/plugin/session-health/snapshot/handoff-template' },
   sessions: [
+    {
+      id: 'session-draft',
+      cwd: 'D:\work',
+      sizeBytes: 400,
+      eventCount: 0,
+      live: false,
+      level: 'ok',
+      reasons: [],
+      blank: true,
+    },
+    {
+      id: 'session-old',
+      title: '归档的旧会话',
+      cwd: 'D:\MyApp',
+      sizeBytes: 2 * 1024 * 1024,
+      eventCount: 200,
+      live: false,
+      level: 'ok',
+      reasons: [],
+      archived: true,
+    },
     {
       id: 'session-heavy',
       title: '优化悬浮窗口查看器UI',
@@ -242,6 +263,12 @@ function loadModule({ localeBinds = true } = {}) {
 
 const cases = []
 const test = (name, fn) => cases.push([name, fn])
+
+/** Render a mounted tree from the top, resetting the hook cursor so state slots line up. */
+function viewOf(node) {
+  hook.index = 0
+  return render(node)
+}
 
 /** Invoke the composer.dock trigger component with a pending dispatch. */
 const dispatchInput = { setDraft: null }
@@ -545,6 +572,139 @@ test('the panel mentions how many archived Sessions were hidden', async () => {
   const panel = registrations.find((r) => r.meta.name === 'main')
   const text = textOf(panel.Component({}))
   assert.match(text, /zh:archivedHidden/, 'the hidden-archive count is surfaced')
+  for (const dispose of disposers) dispose()
+})
+
+test('archived Sessions are hidden by default and labelled once revealed', async () => {
+  const { registrations, disposers } = loadModule()
+  await flush()
+  const panel = registrations.find((r) => r.meta.name === 'main')
+
+  // Mount once so the toggle's state update re-renders the same tree.
+  mount(panel.Component({}))
+  // re-render the mounted tree from its component root, state slots aligned
+  const view = () => rerender()
+  const defaults = findAll(view(), (node) => node.props.className === 'dsh-sh-card')
+  assert.equal(defaults.length, 3, 'the archived row stays out of the default listing')
+  assert.ok(
+    !defaults.some((card) => card.props['data-archived'] === 'true'),
+    'no archived card is painted by default',
+  )
+  const chip = textOf(view())
+  assert.match(chip, /zh:archivedChip/, 'the archived total is reported as a chip')
+
+  // Toggle the opt-in control; it is rendered in the toolbar.
+  const toggle = findAll(view(), (node) => node.props && node.props['aria-pressed'] !== undefined)[0]
+  assert.ok(toggle, 'the archived toggle is offered when the Host reports archived rows')
+  assert.equal(toggle.props['aria-pressed'], 'false')
+  toggle.props.onClick()
+
+  const revealed = findAll(view(), (node) => node.props.className === 'dsh-sh-card')
+  assert.equal(revealed.length, 4, 'the archived row joins the listing')
+  const archivedCard = revealed.find((card) => card.props['data-archived'] === 'true')
+  assert.ok(archivedCard, 'the archived row is painted differently')
+  assert.ok(
+    findAll(archivedCard, (node) => node.props.className === 'dsh-sh-archived').length === 1,
+    'the archived card carries the archived tag',
+  )
+  assert.match(textOf(archivedCard), /zh:archivedTag/, 'the tag copy comes from the dictionary')
+
+  for (const dispose of disposers) dispose()
+})
+
+test('an untitled row names itself with the untitled label and its id suffix', async () => {
+  const { registrations, disposers } = loadModule()
+  await flush()
+  const panel = registrations.find((r) => r.meta.name === 'main')
+  SNAPSHOT.sessions.push({
+    id: 'session-86b3b7bd-5e92-4299-9677-b449cba60044',
+    cwd: 'D:\MyApp',
+    sizeBytes: 1024,
+    eventCount: 1,
+    live: false,
+    level: 'ok',
+    reasons: [],
+  })
+  try {
+    mount(panel.Component({}))
+    const text = textOf(rerender())
+    assert.match(text, /zh:untitled/, 'an empty title reads as the localized untitled label')
+    assert.match(text, /cba60044/, 'the id suffix tells two untitled rows apart')
+    const suffix = findAll(rerender(), (node) => node.props.className === 'dsh-sh-id')[0]
+    assert.ok(suffix, 'the id suffix is rendered as its own span')
+    assert.equal(suffix.props.title, 'session-86b3b7bd-5e92-4299-9677-b449cba60044')
+  } finally {
+    SNAPSHOT.sessions.pop()
+    for (const dispose of disposers) dispose()
+  }
+})
+
+test('every card offers an Open button that opens its Session', async () => {
+  const { registrations, openedSessions, disposers } = loadModule()
+  await flush()
+  const panel = registrations.find((r) => r.meta.name === 'main')
+  mount(panel.Component({}))
+  const cards = findAll(rerender(), (node) => node.props.className === 'dsh-sh-card')
+  assert.equal(cards.length, 3)
+  for (const card of cards) {
+    const buttons = findAll(card, (node) => node.props.className === 'dsh-sh-open')
+    assert.equal(buttons.length, 1, 'the card offers one Open button')
+    assert.notEqual(buttons[0].props.disabled, true, 'an active Session can be opened')
+    assert.match(textOf(buttons[0]), /zh:open/, 'the button reads as the localized Open label')
+  }
+  const first = findAll(cards[0], (node) => node.props.className === 'dsh-sh-open')[0]
+  first.props.onClick()
+  assert.ok(openedSessions.length >= 1, 'clicking Open asks the workspace to open the Session')
+  assert.ok(
+    openedSessions.includes('session-heavy') || openedSessions.includes('session-near') || openedSessions.includes('session-fine'),
+    'the opened id is one of the rendered Sessions',
+  )
+  for (const dispose of disposers) dispose()
+})
+
+test('empty draft Sessions are hidden by default and cannot be entered', async () => {
+  const { registrations, openedSessions, disposers } = loadModule()
+  await flush()
+  const panel = registrations.find((r) => r.meta.name === 'main')
+  mount(panel.Component({}))
+  const defaults = findAll(rerender(), (node) => node.props.className === 'dsh-sh-card')
+  assert.equal(defaults.length, 3, 'the empty draft stays out of the default listing')
+  assert.ok(!defaults.some((card) => card.props['data-level'] === undefined), 'every card keeps its verdict')
+
+  const toggle = findAll(rerender(), (node) => node.props && node.props['data-control'] === 'blank')[0]
+  assert.ok(toggle, 'the empty-Session toggle is offered when the Host reports drafts')
+  assert.equal(toggle.props['aria-pressed'], 'false')
+  toggle.props.onClick()
+
+  const revealed = findAll(rerender(), (node) => node.props.className === 'dsh-sh-card')
+  assert.equal(revealed.length, 4, 'the empty draft joins the listing on request')
+  const draft = revealed.find((card) => {
+    const open = findAll(card, (node) => node.props.className === 'dsh-sh-open')[0]
+    return open !== undefined && open.props.disabled === true
+  })
+  assert.ok(draft, 'the empty draft cannot be entered')
+  assert.match(textOf(draft), /zh:blankTag/, 'it is labelled as an empty Session')
+  const open = findAll(draft, (node) => node.props.className === 'dsh-sh-open')[0]
+  const before = openedSessions.length
+  open.props.onClick()
+  assert.equal(openedSessions.length, before, 'clicking it opens nothing')
+  for (const dispose of disposers) dispose()
+})
+
+test('an archived card disables its Open button', async () => {
+  const { registrations, openedSessions, disposers } = loadModule()
+  await flush()
+  const panel = registrations.find((r) => r.meta.name === 'main')
+  mount(panel.Component({}))
+  const toggle = findAll(rerender(), (node) => node.props && node.props['aria-pressed'] !== undefined)[0]
+  toggle.props.onClick()
+  const archivedCard = findAll(rerender(), (node) => node.props.className === 'dsh-sh-card' && node.props['data-archived'] === 'true')[0]
+  assert.ok(archivedCard, 'the archived card is present once revealed')
+  const open = findAll(archivedCard, (node) => node.props.className === 'dsh-sh-open')[0]
+  assert.equal(open.props.disabled, true, 'an archived Session cannot be opened')
+  const before = openedSessions.length
+  open.props.onClick()
+  assert.equal(openedSessions.length, before, 'a disabled Open button opens nothing')
   for (const dispose of disposers) dispose()
 })
 

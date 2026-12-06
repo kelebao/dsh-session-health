@@ -10,7 +10,8 @@
  *                                    slowly and only for already-heavy rows
  */
 
-import { readdir, readFile, access, rm, stat } from 'node:fs/promises'
+import { readdir, readFile, access, rm, stat, open } from 'node:fs/promises'
+import { zstdDecompressSync } from 'node:zlib'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
@@ -87,6 +88,85 @@ const DEFAULTS = {
 const LEVEL_WEIGHT = { danger: 0, warn: 1, ok: 2 }
 
 const CACHE_KEYS = ['title', 'contextPressure', 'tokenUsage']
+
+/**
+ * A Session log is a stream of independent zstd frames, one JSON event per
+ * line after decompression. The first frames hold the header and the title
+ * events, so a bounded head read is enough to recover a title without
+ * inflating a 90 MB log on every poll.
+ */
+const TITLE_HEAD_BYTES = 1024 * 1024
+const TITLE_FRAME_LIMIT = 400
+const MAX_TITLE_HYDRATE = 40
+
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+
+/** Locate the zstd frame starts in a log head and decode up to a frame cap. */
+function decompressLogHead(buffer, maxFrames = TITLE_FRAME_LIMIT) {
+  const starts = []
+  for (let index = 0; index + 4 <= buffer.length; index += 1) {
+    if (
+      buffer[index] === ZSTD_MAGIC[0]
+      && buffer[index + 1] === ZSTD_MAGIC[1]
+      && buffer[index + 2] === ZSTD_MAGIC[2]
+      && buffer[index + 3] === ZSTD_MAGIC[3]
+    ) starts.push(index)
+  }
+  if (starts.length === 0) return ''
+  let text = ''
+  const limit = Math.min(starts.length, maxFrames)
+  for (let index = 0; index < limit; index += 1) {
+    const end = index + 1 < starts.length ? starts[index + 1] : buffer.length
+    try {
+      text += zstdDecompressSync(buffer.subarray(starts[index], end)).toString('utf8')
+    } catch {
+      /* one unreadable frame must not hide the title in the next one */
+    }
+  }
+  return text
+}
+
+/**
+ * Fold the latest logged title out of decoded JSONL, falling back to the
+ * first human message exactly like the host's deterministic fallback.
+ */
+function titleFromLogText(text) {
+  return logFactsFromText(text).title
+}
+
+/** Title plus whether the log contains any human message (an empty draft has none). */
+function logFactsFromText(text) {
+  let latest
+  let firstHuman
+  let hasHuman = false
+  for (const line of text.split('\n')) {
+    if (line.length === 0) continue
+    if (!line.includes('session/title') && !line.includes('user/message')) continue
+    let event
+    try {
+      event = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (event.type === 'session/title') {
+      const title = event.data?.title
+      if (typeof title === 'string' && title.length > 0) latest = title
+      continue
+    }
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+      hasHuman = true
+      if (firstHuman !== undefined) continue
+      const content = Array.isArray(event.data.content) ? event.data.content : []
+      const text = content
+        .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+        .map((block) => block.text)
+        .join(' ')
+        .trim()
+      if (text.length > 0) firstHuman = text.slice(0, 80)
+    }
+  }
+  return { title: latest ?? firstHuman, hasHuman }
+}
 
 function settingsOf(config) {
   const merged = { ...DEFAULTS }
@@ -174,11 +254,27 @@ function pressureOf(value) {
 
 export function apply(ctx, config) {
   const settings = settingsOf(config)
-  const sessions = ctx.get('sessions')
-  const sessionTitle = ctx.get('sessionTitle')
-  const tokenMeter = ctx.get('tokenMeter')
-  const projectionCache = ctx.get('sessionProjectionCache')
-  const workspaceRegistry = ctx.get('workspaceRegistry')
+  // Services can register after this bundle applies, so a value captured here
+  // may be undefined forever. Resolve lazily and keep the last working one:
+  // the projection cache and workspace registry both become available a moment
+  // after startup, and caching the early miss silently dropped every title and
+  // the whole archived set.
+  const services = {
+    sessions: ctx.get('sessions'),
+    sessionTitle: ctx.get('sessionTitle'),
+    tokenMeter: ctx.get('tokenMeter'),
+    projectionCache: ctx.get('sessionProjectionCache'),
+    workspaceRegistry: ctx.get('workspaceRegistry'),
+  }
+  function service(name) {
+    try {
+      const value = ctx.get(name)
+      if (value !== undefined) services[name] = value
+    } catch {
+      /* keep the last known good service */
+    }
+    return services[name]
+  }
   const rewindRoot = settings.rewindRoot || join(homedir(), '.dsh', 'rewind-snapshots')
   const sessionsRoot = settings.sessionsRoot || join(homedir(), '.dsh', 'sessions')
   const projectionRoot =
@@ -206,6 +302,7 @@ export function apply(ctx, config) {
 
   function liveSessions() {
     const map = new Map()
+    const sessions = service('sessions')
     if (!sessions) return map
     try {
       for (const session of sessions.list()) map.set(String(session.id), session)
@@ -263,13 +360,98 @@ export function apply(ctx, config) {
     )
   }
 
-  function cachedProjection(header) {
+  function cachedProjection(header, keys = CACHE_KEYS) {
+    const projectionCache = service('sessionProjectionCache')
     if (!projectionCache) return undefined
     try {
-      return projectionCache.cachedSnapshot(header, CACHE_KEYS)
+      return projectionCache.cachedSnapshot(header, keys)
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * Titles recovered from the log itself, keyed by Session id. A persisted
+   * projection cache is the cheap path, but it can be absent, stale, or
+   * unusable for a lifecycle it does not match; the log is the authoritative
+   * fallback and keeps the panel in step with the sidebar.
+   */
+  const logTitles = new Map()
+
+  /** Read at most TITLE_HEAD_BYTES from a file without inflating the whole log. */
+  async function readHead(path, bytes) {
+    const handle = await open(path, 'r')
+    try {
+      const buffer = Buffer.alloc(bytes)
+      const { bytesRead } = await handle.read(buffer, 0, bytes, 0)
+      return buffer.subarray(0, bytesRead)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /** The Session's zstd log file, using the persistence location when it is known. */
+  async function logFileOf(id, snapshots) {
+    const snapshot = snapshots?.find((item) => String(item.header.id) === id)
+    const located = snapshot?.location?.path
+    if (typeof located === 'string' && located.length > 0) return located
+    const dir = await sessionLogDir(id, snapshots)
+    if (dir === undefined) return undefined
+    try {
+      const entries = await readdir(dir)
+      const name = entries.find((entry) => entry.endsWith('.jsonl.zstd'))
+      return name === undefined ? undefined : join(dir, name)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Cached log facts, re-read only when the log file changed. */
+  async function logFactsOf(id, snapshots) {
+    let file
+    try {
+      file = await logFileOf(id, snapshots)
+    } catch {
+      return undefined
+    }
+    if (file === undefined) return undefined
+    let info
+    try {
+      info = await stat(file)
+    } catch {
+      return undefined
+    }
+    const known = logTitles.get(id)
+    if (known && known.mtimeMs === info.mtimeMs && known.size === info.size) return known
+    let facts = { title: undefined, hasHuman: false }
+    try {
+      const head = await readHead(file, TITLE_HEAD_BYTES)
+      facts = logFactsFromText(decompressLogHead(head))
+    } catch {
+      /* an unreadable log keeps the empty facts; the cache path may still know */
+    }
+    const entry = { mtimeMs: info.mtimeMs, size: info.size, ...facts }
+    logTitles.set(id, entry)
+    return entry
+  }
+
+  /**
+   * Fill in what the projection cache could not provide: a missing title and,
+   * for a stored draft that never received a human message, its blank flag.
+   */
+  async function hydrateTitles(rows, snapshots) {
+    const missing = rows
+      .filter((row) => (!row.title || row.blank === undefined) && row.archived !== true)
+      .slice(0, MAX_TITLE_HYDRATE)
+    await Promise.all(
+      missing.map(async (row) => {
+        const facts = await logFactsOf(row.id, snapshots)
+        if (facts === undefined) return
+        if (facts.title !== undefined && facts.title.length > 0) row.title = facts.title
+        if (row.blank === undefined) row.blank = facts.hasHuman !== true
+      }),
+    )
+    for (const row of rows) if (row.blank === undefined) row.blank = false
   }
 
   /**
@@ -279,6 +461,7 @@ export function apply(ctx, config) {
    */
   function archivedSet() {
     const set = new Set()
+    const workspaceRegistry = service('workspaceRegistry')
     if (!workspaceRegistry) return set
     try {
       const ids = workspaceRegistry.archivedSessionIds
@@ -291,6 +474,9 @@ export function apply(ctx, config) {
 
   async function build() {
     const snapshots = await ctx.sessionPersistence.list()
+    const sessionTitle = service('sessionTitle')
+    const tokenMeter = service('tokenMeter')
+    const projectionCache = service('sessionProjectionCache')
     const live = liveSessions()
     const archived = archivedSet()
     const rows = []
@@ -301,12 +487,25 @@ export function apply(ctx, config) {
       if (header.origin === 'subagent') continue
 
       const id = String(header.id)
-      if (archived.has(id)) {
-        archivedHidden += 1
-        continue
-      }
+      // An archived Session is still measured and still carries its archived
+      // flag: the panel can show the tag, and the user can opt into the listing
+      // instead of the row disappearing without an explanation.
+      const archivedRow = archived.has(id)
+      if (archivedRow) archivedHidden += 1
       const session = live.get(id)
-      const cached = session ? undefined : cachedProjection(header)
+      // Ask for each projection separately: one unusable key must not discard
+      // a title that the cache can still serve.
+      const cachedTitle = session ? undefined : cachedProjection(header, ['title'])
+      const cachedPressure = session ? undefined : cachedProjection(header, ['contextPressure'])
+      // A draft Session that never received a human message is listed as blank
+      // by the sidebar; opening it creates a fresh empty Session, so the panel
+      // must not offer it as a normal destination.
+      const cachedMeta = session ? undefined : cachedProjection(header, ['sessionListMetadata'])
+      let blank
+      const listMeta = cachedMeta?.values?.sessionListMetadata
+      if (listMeta && typeof listMeta === 'object' && typeof listMeta.blank === 'boolean') {
+        blank = listMeta.blank
+      }
 
       let title
       if (session && sessionTitle) {
@@ -316,7 +515,7 @@ export function apply(ctx, config) {
           /* title is best effort */
         }
       }
-      if (!title && cached) title = titleOf(cached.values?.title)
+      if (!title && cachedTitle) title = titleOf(cachedTitle.values?.title)
       if (!title && projectionCache) {
         try {
           title = titleOf(projectionCache.cachedPredecessorTitle(header)?.values?.title)
@@ -333,8 +532,8 @@ export function apply(ctx, config) {
           /* pressure is best effort */
         }
       }
-      if (!pressure && cached) {
-        pressure = pressureOf(cached.values?.contextPressure)
+      if (!pressure && cachedPressure) {
+        pressure = pressureOf(cachedPressure.values?.contextPressure)
       }
 
       // A live Session's log offset is the exact count of its own events; a
@@ -358,10 +557,17 @@ export function apply(ctx, config) {
         pressureRatio: pressure ? pressure.tokens / pressure.window : undefined,
         live: session !== undefined,
         snapshotCount: snapshotCounts.get(id)?.count,
+        archived: archivedRow,
+        blank,
       }
 
       rows.push(row)
     }
+
+    // The projection cache can be missing or unusable for a stored lifecycle;
+    // recover those titles from the log so the panel never disagrees with the
+    // sidebar about whether a Session has a name.
+    await hydrateTitles(rows, snapshots)
 
     // Only heavy rows are worth a directory read; everything else keeps its
     // last sampled value, so a poll never turns into 200 readdir calls.
@@ -382,6 +588,11 @@ export function apply(ctx, config) {
     }
 
     rows.sort((a, b) => {
+      // Archived rows follow every active row so the default listing keeps its
+      // urgency order and the opt-in rows read as an appendix.
+      const rank = (row) => (row.archived === true ? 2 : row.blank === true ? 1 : 0)
+      const byArchive = rank(a) - rank(b)
+      if (byArchive !== 0) return byArchive
       const byLevel = LEVEL_WEIGHT[a.level] - LEVEL_WEIGHT[b.level]
       if (byLevel !== 0) return byLevel
       return (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0)
@@ -403,12 +614,17 @@ export function apply(ctx, config) {
         warnPressure: settings.warnPressure,
         dangerPressure: settings.dangerPressure,
       },
+      // The headline counts describe the rows the panel shows by default.
+      // Archived rows are measured and tagged, but they are reported apart so
+      // an archived 90 MB log cannot inflate the live danger count.
       counts: {
-        total: rows.length,
-        danger: rows.filter((row) => row.level === 'danger').length,
-        warn: rows.filter((row) => row.level === 'warn').length,
-        ok: rows.filter((row) => row.level === 'ok').length,
+        total: rows.filter((row) => row.archived !== true && row.blank !== true).length,
+        danger: rows.filter((row) => row.archived !== true && row.blank !== true && row.level === 'danger').length,
+        warn: rows.filter((row) => row.archived !== true && row.blank !== true && row.level === 'warn').length,
+        ok: rows.filter((row) => row.archived !== true && row.blank !== true && row.level === 'ok').length,
         archivedHidden,
+        archivedTotal: rows.filter((row) => row.archived === true).length,
+        blankTotal: rows.filter((row) => row.archived !== true && row.blank === true).length,
       },
       sessions: rows,
     }
